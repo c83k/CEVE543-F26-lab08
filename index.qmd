@@ -116,8 +116,8 @@ early = 2015:2034
 late = 2081:2100
 
 # Longitudes run from 0 to 360, so Houston is at about 265 degrees east.
-box_lon = 265 .. 270
-box_lat = 28 .. 33
+box_lon = 236 .. 241   # Chilliwack, BC (49.2°N, 122.0°W): 124°W to 119°W
+box_lat = 47 .. 52     # 47°N to 52°N
 ```
 
 The next cell defines two functions.
@@ -217,10 +217,45 @@ To open a downloaded file, call `load_cmip6("MPI-ESM1-2-LR", "r1i1p1f1", "tas", 
 
 ```{julia}
 #| solution: false
-# Put your code for the daily temperature in your box here.
+using CairoMakie
+
+# Average tas over the box for each day, weighting each grid cell by cos(latitude),
+# because grid cells get smaller toward the poles.
+function box_mean(cube)
+    x = readcubedata(cube)                        # read the file into memory (lon x lat x time)
+    w = cosd.(lookup(x, :lat))                    # one weight per latitude row
+    W = [wj for _ in lookup(x, :lon), wj in w]    # repeat it across longitudes -> lon x lat
+    return [sum(x.data[:, :, k] .* W) / sum(W) for k in 1:size(x, :time)]   # one value per day
+end
+
+mpi_early = load_cmip6("MPI-ESM1-2-LR", "r1i1p1f1", "tas", early)
+mpi_late = load_cmip6("MPI-ESM1-2-LR", "r1i1p1f1", "tas", late)
+
+tas_early = box_mean(mpi_early) .- 273.15         # kelvin -> °C
+tas_late = box_mean(mpi_late) .- 273.15
+days_early = collect(lookup(mpi_early, :time))
+days_late = collect(lookup(mpi_late, :time))
+
+fig = Figure(size=(900, 600))
+ax1 = Axis(fig[1, 1]; title="MPI-ESM1-2-LR r1i1p1f1, 2015–2034", ylabel="tas (°C)")
+lines!(ax1, days_early, tas_early; linewidth=0.5)
+ax2 = Axis(fig[2, 1]; title="MPI-ESM1-2-LR r1i1p1f1, 2081–2100", ylabel="tas (°C)", xlabel="Date")
+lines!(ax2, days_late, tas_late; linewidth=0.5, color=:firebrick)
+linkyaxes!(ax1, ax2)                              # same y-scale so the two are comparable
+fig
 ```
 
 **Your answer:** Which 5 x 5 degree box did you choose, and how did you compute its daily average `tas`, including whether you weighted grid cells by latitude?
+
+I chose the box from 236°E to 241°E (124°W to 119°W) and 47°N to 52°N, roughly centered on my hometown of Chilliwack, BC.
+It covers the Fraser Valley, Vancouver, Victoria, Seattle, the Coast Mountains and North Cascades, and part of the southern BC interior.
+At the resolution of MPI-ESM1-2-LR (about 1.9°), the box contains a 3 × 3 block of nine grid cells.
+For member `r1i1p1f1`, I averaged `tas` over those nine cells for every day of 2015–2034 (7,305 days) and 2081–2100 (7,304 days), giving one temperature per day, and converted it from kelvin to °C.
+I weighted each cell by the cosine of its latitude, because grid cells cover less area farther north.
+Over a box only 5° tall, the weights range only from about 0.63 to 0.67, so the weighted average differs from a plain average by only about 0.1 °C.
+The box averages 4.4 °C in 2015–2034 and 7.5 °C in 2081–2100.
+These values are much colder than Chilliwack itself, which averages around 10 °C, because each grid cell is about 140 km across and blends the low, mild valley with the surrounding mountains and the colder interior.
+The model is therefore more useful for how this region's temperature changes than for its actual value at Chilliwack.
 
 ## Hottest and coldest days
 
@@ -228,10 +263,42 @@ From those two time series, find the hottest and coldest days across both period
 
 ```{julia}
 #| solution: false
-# Put your code for the hottest and coldest days here.
+# Join both periods end to end, keeping each temperature lined up with its date.
+all_tas = vcat(tas_early, tas_late)
+all_days = vcat(days_early, days_late)
+
+i_hot = argmax(all_tas)     # position of the highest temperature
+i_cold = argmin(all_tas)    # position of the lowest temperature
+
+# Print a day's date, temperature, period, and distance from that period's mean.
+function describe_day(label, i)
+    day, t = all_days[i], all_tas[i]
+    in_early = year(day) in early
+    period = in_early ? "2015–2034" : "2081–2100"
+    period_mean = in_early ? mean(tas_early) : mean(tas_late)
+    println(label, ": ", Date(day), ", ", round(t; digits=1), " °C, in ", period, ", ",
+        round(t - period_mean; digits=1), " °C from that period's mean of ",
+        round(period_mean; digits=1), " °C")
+end
+
+describe_day("Hottest day", i_hot)
+describe_day("Coldest day", i_cold)
+
+# Mark both days on the Step 1 figure.
+for (i, color) in ((i_hot, :red), (i_cold, :blue))
+    ax = year(all_days[i]) in early ? ax1 : ax2
+    scatter!(ax, [all_days[i]], [all_tas[i]]; color=color, markersize=14, strokecolor=:black, strokewidth=1)
+end
+fig
 ```
 
 **Your answer:** On which dates did the hottest and coldest days in your box fall, which period was each in, and how far was each from that period's mean?
+
+The hottest day was July 18, 2100, at 26.7 °C, in the 2081–2100 period, 19.3 °C above that period's mean of 7.5 °C.
+The coldest day was January 19, 2016, at −25.1 °C, in the 2015–2034 period, 29.4 °C below that period's mean of 4.4 °C.
+It fits a warming climate that the hottest day falls late in the century and the coldest early.
+The cold extreme departs from its mean by about 10 °C more than the hot extreme, so in this region winter cold snaps are larger departures than summer heat.
+Each extreme comes from a single day in a single ensemble member, so the exact dates are partly chance.
 
 ## Early and late 21st century
 
@@ -244,10 +311,44 @@ For a normalized histogram, pass `normalization=:pdf` to `hist!`.
 
 ```{julia}
 #| solution: false
-# Put your code for the early and late 21st century histograms here.
+# Daily box-average tas (°C) for one model and period, with the three members
+# joined end to end (pooled) into one long vector.
+function pooled_tas(model, years)
+    return vcat([box_mean(load_cmip6(model, m, "tas", years)) .- 273.15 for m in ensemble_members]...)
+end
+
+mpi_early_all = pooled_tas("MPI-ESM1-2-LR", early)
+mpi_late_all = pooled_tas("MPI-ESM1-2-LR", late)
+
+# Summary numbers for comparing the two distributions
+for (name, x) in (("2015–2034", mpi_early_all), ("2081–2100", mpi_late_all))
+    println(name, ": mean ", round(mean(x); digits=1), " °C, std ", round(std(x); digits=1),
+        " °C, 5th pct ", round(quantile(x, 0.05); digits=1),
+        " °C, 95th pct ", round(quantile(x, 0.95); digits=1), " °C, ",
+        count(>(20), x), " days above 20 °C, ", count(<(-10), x), " days below -10 °C")
+end
+
+bins = -36:1:28     # same 1 °C bins for both periods, so the bars line up
+fig3 = Figure(size=(800, 450))
+ax3 = Axis(fig3[1, 1]; title="MPI-ESM1-2-LR, members r1–r3 pooled",
+    xlabel="Daily box-average tas (°C)", ylabel="Probability density")
+hist!(ax3, mpi_early_all; bins=bins, normalization=:pdf, color=(:steelblue, 0.5), label="2015–2034")
+hist!(ax3, mpi_late_all; bins=bins, normalization=:pdf, color=(:firebrick, 0.5), label="2081–2100")
+axislegend(ax3; position=:lt)
+fig3
 ```
 
 **Your answer:** How does the distribution of daily average `tas` in your box change between 2015-2034 and 2081-2100, both in its center and in its hot and cold tails?
+
+Pooling the three MPI-ESM1-2-LR members gives about 21,900 days in each period.
+The whole distribution shifts warmer.
+The mean rises from 4.2 °C to 7.7 °C, about +3.5 °C, and the peak of the winter days moves from about 1–2 °C to about 4–5 °C.
+The hot tail warms the most.
+The 95th percentile rises from 16.6 °C to 21.5 °C (+4.9 °C), and days above 20 °C go from 91 to 1,926, about 20 times more common.
+The cold tail warms less.
+The 5th percentile rises from −10.1 °C to −6.8 °C (+3.3 °C), and days below −10 °C fall from 1,119 to 577, about half as many.
+Because the hot tail stretches more than the cold tail warms, the spread grows slightly, with the standard deviation rising from 8.4 °C to 8.8 °C.
+So the late century is not just the same climate shifted up: hot days become much more common, and very cold days become rarer without disappearing.
 
 ## A second model
 
@@ -255,10 +356,48 @@ Make the same early and late histograms for CanESM5 with the same box and its th
 
 ```{julia}
 #| solution: false
-# Put your code for the CanESM5 histograms here.
+# Same as Step 3, for CanESM5 (box_mean and pooled_tas come from Steps 1 and 3).
+can_early_all = pooled_tas("CanESM5", early)
+can_late_all = pooled_tas("CanESM5", late)
+
+for (name, x) in (("MPI-ESM1-2-LR 2015–2034", mpi_early_all), ("CanESM5 2015–2034", can_early_all),
+                  ("MPI-ESM1-2-LR 2081–2100", mpi_late_all), ("CanESM5 2081–2100", can_late_all))
+    println(name, ": mean ", round(mean(x); digits=1), " °C, std ", round(std(x); digits=1),
+        " °C, 5th pct ", round(quantile(x, 0.05); digits=1),
+        " °C, 95th pct ", round(quantile(x, 0.95); digits=1), " °C")
+end
+
+bins = -36:1:36
+fig4 = Figure(size=(1100, 450))
+
+# Left: CanESM5 early vs late, like Step 3
+axa = Axis(fig4[1, 1]; title="CanESM5, members r1–r3 pooled",
+    xlabel="Daily box-average tas (°C)", ylabel="Probability density")
+hist!(axa, can_early_all; bins=bins, normalization=:pdf, color=(:steelblue, 0.5), label="2015–2034")
+hist!(axa, can_late_all; bins=bins, normalization=:pdf, color=(:firebrick, 0.5), label="2081–2100")
+axislegend(axa; position=:lt)
+
+# Right: the two models for the same period, 2015–2034
+axb = Axis(fig4[1, 2]; title="2015–2034: MPI-ESM1-2-LR vs CanESM5",
+    xlabel="Daily box-average tas (°C)")
+hist!(axb, mpi_early_all; bins=bins, normalization=:pdf, color=(:gray40, 0.5), label="MPI-ESM1-2-LR")
+hist!(axb, can_early_all; bins=bins, normalization=:pdf, color=(:darkorange, 0.5), label="CanESM5")
+axislegend(axb; position=:lt)
+linkaxes!(axa, axb)     # same scales on both panels
+fig4
 ```
 
 **Your answer:** For the same period, which model is warmer in your box, by about how much, and which has the wider spread?
+
+For 2015–2034, CanESM5 is warmer than MPI-ESM1-2-LR in my box, with a mean of 5.6 °C against 4.2 °C, about 1.4 °C warmer.
+Most of the difference is in summer.
+CanESM5's 95th percentile is 19.7 °C against 16.6 °C, about 3 °C warmer, while the 5th percentiles differ by only about 1 °C (−9.2 °C against −10.1 °C).
+CanESM5 also has the wider spread, with a standard deviation of 9.0 °C against 8.4 °C, because its summer days reach higher temperatures while its winter days are about as cold as MPI's.
+Part of the difference may come from the grids.
+CanESM5's coarser grid puts only 2 × 2 cells in my box, against MPI's 3 × 3, so the two models average different mixes of coast, valley, and mountain.
+The models also disagree on how much the box warms.
+CanESM5 warms by about 6.5 °C by 2081–2100, against about 3.5 °C for MPI-ESM1-2-LR.
+This fits CanESM5 being one of the most climate-sensitive CMIP6 models, and shows that the choice of model matters as much as the choice of member.
 
 ## Turning it in
 
